@@ -13,7 +13,7 @@
             color: #fff;
             padding: 2rem;
         }
-        .container { max-width: 800px; margin: 0 auto; }
+        .container { max-width: 960px; margin: 0 auto; }
         h1 { text-align: center; margin-bottom: 0.5rem; font-size: 2.5rem; }
         .subtitle { text-align: center; color: #8892b0; margin-bottom: 2rem; }
         .card {
@@ -97,15 +97,33 @@
         .results { display: none; }
         .results.visible { display: block; }
         .track {
-            display: flex;
+            display: grid;
+            grid-template-columns: minmax(100px, 1fr) minmax(180px, 2fr) auto;
+            gap: 1rem;
             align-items: center;
-            justify-content: space-between;
             padding: 1rem;
             background: rgba(255, 255, 255, 0.05);
             border-radius: 8px;
             margin-bottom: 0.5rem;
         }
         .track-name { font-weight: 500; }
+        .track-volume { display: flex; align-items: center; gap: .75rem; color: #c5cee3; font-size: .9rem; }
+        .track-volume input { flex: 1; accent-color: #64ffda; }
+        .transport { display: grid; grid-template-columns: auto 1fr auto; gap: 1rem; align-items: center; margin: 1rem 0; }
+        .transport input[type="range"] { width: 100%; accent-color: #64ffda; }
+        .mixer-actions { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+        .mixer-actions .track-btn { display: inline-flex; align-items: center; justify-content: center; }
+        .pitch-control { display: flex; align-items: center; gap: .75rem; color: #c5cee3; }
+        .pitch-control input { accent-color: #64ffda; }
+        .muted { opacity: .55; }
+        @media (max-width: 640px) {
+            body { padding: 1rem; }
+            .card { padding: 1.25rem; }
+            .track { grid-template-columns: 1fr auto; }
+            .track-volume { grid-column: 1 / -1; grid-row: 2; }
+            .transport { grid-template-columns: auto 1fr; }
+            #currentTime { grid-column: 1 / -1; }
+        }
         .track-controls { display: flex; gap: 0.5rem; }
         .track-btn {
             background: rgba(255, 255, 255, 0.1);
@@ -181,6 +199,17 @@
 
         <div class="card results" id="results">
             <h3 style="margin-bottom: 1rem;">分離結果</h3>
+            <p style="color:#8892b0; margin-bottom:.75rem;">調整每個音軌的音量或靜音；播放混音時可調整整體升降調（升降調會連動播放速度）。</p>
+            <div class="transport">
+                <button class="track-btn" id="playMixBtn" type="button">▶ 播放混音</button>
+                <input id="seekBar" type="range" min="0" max="1000" value="0" aria-label="播放位置">
+                <span id="currentTime">0:00 / 0:00</span>
+            </div>
+            <div class="mixer-actions">
+                <label class="pitch-control" for="pitchSlider">升降調 <span id="pitchValue">0</span> 半音
+                    <input id="pitchSlider" type="range" min="-6" max="6" value="0" step="1">
+                </label>
+            </div>
             <div id="trackList"></div>
         </div>
     </div>

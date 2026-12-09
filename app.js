@@ -30,9 +30,21 @@ const statElapsed = document.getElementById('statElapsed');
 const statSegment = document.getElementById('statSegment');
 const statSpeed = document.getElementById('statSpeed');
 const statETA = document.getElementById('statETA');
+const playMixBtn = document.getElementById('playMixBtn');
+const seekBar = document.getElementById('seekBar');
+const currentTimeLabel = document.getElementById('currentTime');
+const pitchSlider = document.getElementById('pitchSlider');
+const pitchValue = document.getElementById('pitchValue');
 
 let processStartTime = null;
 let segmentTimes = [];
+let mixerTracks = new Map();
+let activeSources = [];
+let playheadOffset = 0;
+let playbackStartedAt = 0;
+let isPlaying = false;
+let pitchSemitones = 0;
+let mixerTimer = null;
 
 function log(phase, message) {
     const now = new Date();
@@ -159,6 +171,11 @@ async function handleFile(file) {
     try {
         const arrayBuffer = await file.arrayBuffer();
         audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+        stopMixer();
+        for (const state of mixerTracks.values()) state.gain.disconnect();
+        mixerTracks.clear();
+        results.classList.remove('visible');
+        playMixBtn.textContent = '▶ 播放混音';
         const duration = audioBuffer.duration.toFixed(1);
         const channels = audioBuffer.numberOfChannels;
         status.textContent = `已載入: ${duration}秒, ${channels}聲道`;
@@ -213,7 +230,7 @@ processBtn.addEventListener('click', async () => {
 
         status.textContent = '處理中...';
         const separatedTracks = await processor.separate(leftChannel, rightChannel);
-        displayResults({ accompaniment: mergeInstrumentalStems(separatedTracks) });
+        displayResults(separatedTracks);
 
         const totalTime = ((Date.now() - processStartTime) / 1000).toFixed(1);
         const totalDuration = audioBuffer.duration;
@@ -231,23 +248,16 @@ processBtn.addEventListener('click', async () => {
     processBtn.disabled = false;
 });
 
-function mergeInstrumentalStems(tracks) {
-    const length = tracks.drums.left.length;
-    const left = new Float32Array(length);
-    const right = new Float32Array(length);
-
-    for (const name of ['drums', 'bass', 'other']) {
-        const stem = tracks[name];
-        for (let i = 0; i < length; i++) {
-            left[i] += stem.left[i];
-            right[i] += stem.right[i];
-        }
-    }
-
-    return { left, right };
-}
 function displayResults(tracks) {
     trackList.innerHTML = '';
+    stopMixer();
+    for (const state of mixerTracks.values()) state.gain.disconnect();
+    mixerTracks = new Map();
+    playheadOffset = 0;
+    pitchSemitones = 0;
+    pitchSlider.value = '0';
+    pitchValue.textContent = '0';
+    playMixBtn.textContent = '▶ 播放混音';
 
     for (const [name, track] of Object.entries(tracks)) {
         const trackDiv = document.createElement('div');
@@ -256,23 +266,134 @@ function displayResults(tracks) {
         const trackBuffer = audioContext.createBuffer(2, track.left.length, SAMPLE_RATE);
         trackBuffer.getChannelData(0).set(track.left);
         trackBuffer.getChannelData(1).set(track.right);
+        const gain = audioContext.createGain();
+        gain.gain.value = 1;
+        gain.connect(audioContext.destination);
+        mixerTracks.set(name, { buffer: trackBuffer, gain, volume: 1, muted: false });
 
         const audioBlob = audioBufferToWav(trackBuffer);
         const audioUrl = URL.createObjectURL(audioBlob);
-
-        trackDiv.innerHTML = `
-            <span class="track-name">${name.charAt(0).toUpperCase() + name.slice(1)}</span>
-            <div class="track-controls">
-                <audio controls src="${audioUrl}" style="height: 32px;"></audio>
-                <a href="${audioUrl}" download="${name}.wav" class="track-btn">下載</a>
-            </div>
-        `;
+        const labels = { vocals: '人聲', drums: '鼓組', bass: '低音', other: '其他樂器' };
+        const nameLabel = document.createElement('span');
+        nameLabel.className = 'track-name';
+        nameLabel.textContent = labels[name] || name;
+        const volumeWrap = document.createElement('label');
+        volumeWrap.className = 'track-volume';
+        volumeWrap.append(document.createTextNode('音量'));
+        const volume = document.createElement('input');
+        volume.type = 'range'; volume.min = '0'; volume.max = '100'; volume.value = '100';
+        volume.setAttribute('aria-label', `${labels[name] || name}音量`);
+        volume.addEventListener('input', () => {
+            const state = mixerTracks.get(name);
+            state.volume = Number(volume.value) / 100;
+            state.gain.gain.setTargetAtTime(state.muted ? 0 : state.volume, audioContext.currentTime, 0.015);
+        });
+        volumeWrap.append(volume);
+        const controls = document.createElement('div');
+        controls.className = 'track-controls';
+        const mute = document.createElement('button');
+        mute.type = 'button'; mute.className = 'track-btn'; mute.textContent = '靜音';
+        mute.setAttribute('aria-label', `切換${labels[name] || name}靜音`);
+        mute.addEventListener('click', () => {
+            const state = mixerTracks.get(name);
+            state.muted = !state.muted;
+            state.gain.gain.setTargetAtTime(state.muted ? 0 : state.volume, audioContext.currentTime, 0.015);
+            mute.textContent = state.muted ? '取消靜音' : '靜音';
+            trackDiv.classList.toggle('muted', state.muted);
+        });
+        const download = document.createElement('a');
+        download.href = audioUrl; download.download = `${name}.wav`; download.className = 'track-btn'; download.textContent = '下載 WAV';
+        controls.append(mute, download);
+        trackDiv.append(nameLabel, volumeWrap, controls);
 
         trackList.appendChild(trackDiv);
     }
 
+    updatePlayheadLabel();
     results.classList.add('visible');
 }
+
+function playbackRate() { return Math.pow(2, pitchSemitones / 12); }
+
+function currentPlayhead() {
+    if (!isPlaying) return playheadOffset;
+    return Math.min(audioBuffer.duration, playheadOffset + (audioContext.currentTime - playbackStartedAt) * playbackRate());
+}
+
+function stopMixer() {
+    if (mixerTimer) clearInterval(mixerTimer);
+    mixerTimer = null;
+    for (const source of activeSources) {
+        try { source.stop(); } catch (_) {}
+        source.disconnect();
+    }
+    activeSources = [];
+    isPlaying = false;
+}
+
+function startMixer(offset = playheadOffset) {
+    stopMixer();
+    if (!mixerTracks.size || offset >= audioBuffer.duration) offset = 0;
+    playheadOffset = offset;
+    for (const [name, state] of mixerTracks) {
+        const source = audioContext.createBufferSource();
+        source.buffer = state.buffer;
+        source.playbackRate.value = playbackRate();
+        state.gain.gain.setValueAtTime(state.muted ? 0 : state.volume, audioContext.currentTime);
+        source.connect(state.gain);
+        source.start(0, offset);
+        activeSources.push(source);
+    }
+    playbackStartedAt = audioContext.currentTime;
+    isPlaying = true;
+    playMixBtn.textContent = '⏸ 暫停混音';
+    mixerTimer = setInterval(() => {
+        playheadOffset = currentPlayhead();
+        updatePlayheadLabel();
+        if (playheadOffset >= audioBuffer.duration - 0.03) {
+            stopMixer(); playheadOffset = 0; updatePlayheadLabel();
+            playMixBtn.textContent = '▶ 播放混音';
+        }
+    }, 100);
+}
+
+function updatePlayheadLabel() {
+    const position = currentPlayhead();
+    const rate = playbackRate();
+    const outputDuration = audioBuffer ? audioBuffer.duration / rate : 0;
+    currentTimeLabel.textContent = `${formatTime(position / rate)} / ${formatTime(outputDuration)}`;
+    seekBar.value = audioBuffer ? String(Math.round(position / audioBuffer.duration * 1000)) : '0';
+}
+
+playMixBtn.addEventListener('click', async () => {
+    if (!mixerTracks.size) return;
+    await audioContext.resume();
+    if (isPlaying) {
+        playheadOffset = currentPlayhead();
+        stopMixer();
+        playMixBtn.textContent = '▶ 播放混音';
+        updatePlayheadLabel();
+    } else {
+        startMixer(playheadOffset);
+    }
+});
+
+seekBar.addEventListener('input', () => {
+    if (!audioBuffer) return;
+    const wasPlaying = isPlaying;
+    playheadOffset = Number(seekBar.value) / 1000 * audioBuffer.duration;
+    if (wasPlaying) startMixer(playheadOffset);
+    else updatePlayheadLabel();
+});
+
+pitchSlider.addEventListener('input', () => {
+    const position = currentPlayhead();
+    const wasPlaying = isPlaying;
+    pitchSemitones = Number(pitchSlider.value);
+    pitchValue.textContent = String(pitchSemitones > 0 ? `+${pitchSemitones}` : pitchSemitones);
+    if (wasPlaying) startMixer(position);
+    else updatePlayheadLabel();
+});
 
 function audioBufferToWav(buffer) {
     const numChannels = buffer.numberOfChannels;
