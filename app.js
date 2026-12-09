@@ -348,9 +348,8 @@ function startMixer(offset = playheadOffset) {
     isPlaying = true;
     playMixBtn.textContent = '⏸ 暫停混音';
     mixerTimer = setInterval(() => {
-        playheadOffset = currentPlayhead();
         updatePlayheadLabel();
-        if (playheadOffset >= audioBuffer.duration - 0.03) {
+        if (currentPlayhead() >= audioBuffer.duration - 0.03) {
             stopMixer(); playheadOffset = 0; updatePlayheadLabel();
             playMixBtn.textContent = '▶ 播放混音';
         }
